@@ -1,0 +1,30 @@
+# Netlify serves only the static front page in web/.
+# The Streamlit app itself runs on Streamlit Community Cloud (Netlify can't run a
+# long-lived Python/WebSocket server). Set STREAMLIT_APP_URL in Netlify:
+#   Site configuration -> Environment variables -> STREAMLIT_APP_URL = https://<your-app>.streamlit.app
+#
+# base = "web" keeps Netlify from trying to pip-install requirements.txt at the repo root.
+
+[build]
+  base    = "web"
+  publish = "."
+  command = "bash build.sh"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    Content-Security-Policy = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-src https://*.streamlit.app https://*.streamlitapp.com; frame-ancestors 'self'"
+
+[[headers]]
+  for = "/config.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+# Any unknown path goes back to the front page
+[[redirects]]
+  from   = "/*"
+  to     = "/index.html"
+  status = 200
