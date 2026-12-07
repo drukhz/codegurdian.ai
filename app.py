@@ -13,6 +13,7 @@ PromptShield (prompt_shield.py) wraps that one call with local, rule-based secur
     scan_input()  -> redact_secrets()  -> [ONE Gemini call]  -> scan_output()  -> display
 """
 
+import difflib
 import html
 import json
 import uuid
@@ -51,6 +52,7 @@ from prompt_shield import (
     security_notice_for_prompt,
 )
 from rate_limit import RateLimiter, RateLimitExceeded, acquire_both
+from report_export import to_sarif
 from samples import SAMPLES
 from sandbox import check_python_syntax, last_result_table, run_sql_sandbox
 from styles import CUSTOM_CSS
@@ -516,6 +518,25 @@ def render_security_report(sec: dict):
             st.code(ai_check["evidence"], language=None)
     else:
         st.success("✅ Gemini found no attempt to manipulate the AI reviewer (checked in the same single call).")
+
+
+def sarif_download_button(result: dict, language: str, extension: str):
+    """SARIF 2.1.0 export: plugs the findings into GitHub code scanning (available even when locked)."""
+    sarif = to_sarif(result, language, f"submitted_code.{extension}")
+    st.download_button(
+        "🧾 Download SARIF",
+        data=json.dumps(sarif, indent=2),
+        file_name="codeguardian.sarif",
+        mime="application/sarif+json",
+        width="stretch",
+        help="SARIF 2.1.0: upload it to GitHub code scanning or open it in VS Code's SARIF Viewer.",
+    )
+
+
+def unified_diff_text(original: str, corrected: str) -> str:
+    diff = difflib.unified_diff(original.splitlines(), corrected.splitlines(),
+                                fromfile="original", tofile="corrected", lineterm="")
+    return "\n".join(diff) or "(no differences)"
 
 
 def grade_for(score: int) -> tuple[str, str]:
@@ -1141,6 +1162,8 @@ if result:
                     "questions at the top of the results and click **🔓 Submit answers and get the final solution**.")
             for i, question in enumerate(questions, 1):
                 st.markdown(f"{i}. {question}")
+            st.caption("The bugs and security findings are already available as SARIF:")
+            sarif_download_button(result, language, extension)
         else:
             corrected = result["corrected_code"]
             unchanged = corrected.strip() == analyzed_code.strip()
@@ -1154,7 +1177,7 @@ if result:
             st.caption("Use the copy icon in the top-right corner of the code box to copy it.")
             st.code(corrected, language=lang_code, line_numbers=True)
 
-            d1, d2 = st.columns(2)
+            d1, d2, d3 = st.columns(3)
             with d1:
                 st.download_button(
                     "⬇️ Download corrected code",
@@ -1173,6 +1196,8 @@ if result:
                     mime="application/json",
                     width="stretch",
                 )
+            with d3:
+                sarif_download_button(result, language, extension)
 
             if result["changes_made"]:
                 st.subheader("📝 Important changes")
@@ -1181,13 +1206,17 @@ if result:
 
             if not unchanged:
                 with st.expander("🔀 Compare original vs corrected"):
-                    c1, c2 = st.columns(2)
-                    with c1:
-                        st.markdown("**Original**")
-                        st.code(analyzed_code, language=lang_code, line_numbers=True)
-                    with c2:
-                        st.markdown("**Corrected**")
-                        st.code(corrected, language=lang_code, line_numbers=True)
+                    view_side, view_diff = st.tabs(["Side by side", "Unified diff"])
+                    with view_side:
+                        c1, c2 = st.columns(2)
+                        with c1:
+                            st.markdown("**Original**")
+                            st.code(analyzed_code, language=lang_code, line_numbers=True)
+                        with c2:
+                            st.markdown("**Corrected**")
+                            st.code(corrected, language=lang_code, line_numbers=True)
+                    with view_diff:
+                        st.code(unified_diff_text(analyzed_code, corrected), language="diff")
 
     # ---- 6. Beginner mode ----
     with tab_beginner:
