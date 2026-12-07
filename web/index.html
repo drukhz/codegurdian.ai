@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodeGuardian AI + PromptShield</title>
+  <meta name="description" content="AI-powered multi-language code analyser protected by PromptShield, a local AI security firewall.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>">
+  <style>
+    :root { --bg:#0b1020; --panel:#121a33; --text:#e2e8f0; --muted:#94a3b8; --accent:#8b5cf6; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    header { height:48px; display:flex; align-items:center; justify-content:space-between;
+      padding:0 16px; background:var(--panel); border-bottom:1px solid #1e293b; }
+    header strong { font-size:15px; letter-spacing:.2px; }
+    header a { color:var(--accent); font-size:13px; text-decoration:none; }
+    header a:hover { text-decoration:underline; }
+    #frame { position:fixed; top:48px; left:0; width:100%; height:calc(100% - 48px); border:0; display:none; }
+    .card { max-width:620px; margin:12vh auto 0; padding:28px; background:var(--panel);
+      border:1px solid #1e293b; border-radius:12px; line-height:1.55; }
+    .card h1 { margin-top:0; font-size:22px; }
+    .card p, .card li { color:var(--muted); }
+    code { background:#0b1020; padding:2px 6px; border-radius:4px; color:var(--text); }
+    #loading { text-align:center; margin-top:30vh; color:var(--muted); }
+    .spinner { width:36px; height:36px; margin:0 auto 14px; border:3px solid #1e293b;
+      border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>🛡️ CodeGuardian AI + PromptShield</strong>
+    <a id="open-tab" href="#" target="_blank" rel="noopener" hidden>Open full app ↗</a>
+  </header>
+
+  <div id="loading">
+    <div class="spinner"></div>
+    Starting CodeGuardian AI… (first load can take ~30 s if the app was asleep)
+  </div>
+
+  <div id="setup" class="card" hidden>
+    <h1>Almost there</h1>
+    <p>This Netlify site is the front door. The Streamlit app runs on Streamlit Community Cloud.</p>
+    <ol>
+      <li>Deploy <code>app.py</code> at <code>share.streamlit.io</code> and add <code>GEMINI_API_KEY</code> under Settings → Secrets.</li>
+      <li>In Netlify, add the environment variable <code>STREAMLIT_APP_URL</code> = your <code>https://…streamlit.app</code> URL.</li>
+      <li>Trigger a redeploy in Netlify.</li>
+    </ol>
+  </div>
+
+  <iframe id="frame" title="CodeGuardian AI" allow="clipboard-write"></iframe>
+
+  <script src="config.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>
