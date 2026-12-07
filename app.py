@@ -15,6 +15,7 @@ PromptShield (prompt_shield.py) wraps that one call with local, rule-based secur
 
 import html
 import json
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +32,8 @@ from ai_analyzer import (
     get_api_key,
     get_model_name,
     load_demo_backup,
+    read_int_setting,
+    read_setting,
     save_demo_backup,
 )
 from prompt_shield import (
@@ -47,6 +50,7 @@ from prompt_shield import (
     secret_summary,
     security_notice_for_prompt,
 )
+from rate_limit import RateLimiter, RateLimitExceeded, acquire_both
 from sandbox import check_python_syntax, last_result_table, run_sql_sandbox
 
 NAV_CODEGUARDIAN = "🧠 CodeGuardian – Code Analysis"
@@ -523,6 +527,18 @@ for key, value in DEFAULTS.items():
 for key in ("code_input", "language", "mask_secrets", "fast_mode", "secret_guardrail", "live_scan_text"):
     st.session_state[key] = st.session_state[key]
 
+# Anonymous random id for this browser session: the Activity Log shows each visitor only their own events.
+if "session_id" not in st.session_state:
+    st.session_state.session_id = uuid.uuid4().hex
+
+# ---- Rate limits (protect the API quota and server CPU on a public deployment; set them in .env) ----
+SESSION_LIMIT_PER_MIN = read_int_setting("RATE_LIMIT_SESSION_PER_MIN", 5)
+GLOBAL_LIMIT_PER_MIN = read_int_setting("RATE_LIMIT_GLOBAL_PER_MIN", 60)
+if "analysis_limiter" not in st.session_state:
+    st.session_state.analysis_limiter = RateLimiter(SESSION_LIMIT_PER_MIN, 60)
+    st.session_state.sandbox_limiter = RateLimiter(SESSION_LIMIT_PER_MIN, 60)
+IS_ADMIN = (read_setting("CODEGUARDIAN_ADMIN") or "").strip() == "1"
+
 
 # --------------------------------------------------------------------------
 # Button callbacks (they run BEFORE the page redraws)
@@ -595,18 +611,44 @@ def handle_upload():
                                   "The Secret Guardrail will stop the analysis.")
 
 
+@st.cache_resource
+def get_server_limiter() -> RateLimiter:
+    """ONE limiter shared by every session on this server."""
+    return RateLimiter(GLOBAL_LIMIT_PER_MIN, 60)
+
+
+def guarded_analyze(code: str, language: str, security_notice: str = "", fast: bool = False,
+                    user_answers: str = "") -> dict:
+    """The only path to analyze_code(): checks the per-session and server-wide rate limits first.
+    Raises RateLimitExceeded (and makes no Gemini call) when a limit is hit."""
+    acquire_both(st.session_state.analysis_limiter, get_server_limiter())
+    return analyze_code(code, language, security_notice, fast, user_answers)
+
+
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=50)
 def cached_analysis(code: str, language: str, security_notice: str = "", fast: bool = False,
                     user_answers: str = "") -> dict:
     """Same code + same language = reuse the earlier answer (saves API quota during demos).
-    Errors are not cached, so a failed request can simply be retried.
-    `code` here is the MASKED code, so real secrets are never kept in this cache."""
-    return analyze_code(code, language, security_notice, fast, user_answers)
+    This cache is SHARED by all sessions on the server, so it is only used when secret masking is ON
+    (unmasked code is analysed directly and never cached). Cache hits don't count toward rate limits.
+    Errors (including rate-limit errors) are not cached, so a failed request can simply be retried."""
+    return guarded_analyze(code, language, security_notice, fast, user_answers)
 
 
 @st.cache_data(show_spinner=False, max_entries=100)
 def cached_sql_sandbox(code: str) -> dict:
+    """Runs only on a cache miss, so only real sandbox runs count toward the per-session limit."""
+    acquire_both(st.session_state.sandbox_limiter, None)
     return run_sql_sandbox(code)
+
+
+def sql_sandbox_or_warn(code: str) -> dict | None:
+    try:
+        return cached_sql_sandbox(code)
+    except RateLimitExceeded as limit:
+        st.warning(f"⏳ Sandbox limit reached ({SESSION_LIMIT_PER_MIN} runs per minute). "
+                   f"Please wait {limit.retry_after} second(s) and open this tab again.")
+        return None
 
 
 def reanalyse_with_answers():
@@ -672,7 +714,9 @@ def render_sandbox_tab(language: str, original: str, corrected: str | None):
         st.info("🔒 The final solution is locked until you answer the validation questions, so only "
                 "**your code** is validated here for now.")
         if language == "SQL":
-            mine = cached_sql_sandbox(original)
+            mine = sql_sandbox_or_warn(original)
+            if mine is None:
+                return
             st.markdown(stat_card("Errors in your SQL", mine["errors"]), unsafe_allow_html=True)
             st.write("")
             render_sql_steps(mine)
@@ -683,7 +727,9 @@ def render_sandbox_tab(language: str, original: str, corrected: str | None):
     if language == "SQL":
         st.markdown("Your SQL and the final solution were **actually run** in a locked, throwaway in-memory "
                     "SQLite database: no file access, 3-second time limit, deleted after each run.")
-        mine, fixed = cached_sql_sandbox(original), cached_sql_sandbox(corrected)
+        mine, fixed = sql_sandbox_or_warn(original), sql_sandbox_or_warn(corrected)
+        if mine is None or fixed is None:
+            return
         m1, m2 = st.columns(2)
         m1.markdown(stat_card("Errors in your SQL", mine["errors"]), unsafe_allow_html=True)
         m2.markdown(stat_card("Errors in final solution", fixed["errors"]), unsafe_allow_html=True)
@@ -844,6 +890,19 @@ def render_security_report(sec: dict):
         for item in out["exposures"] + out["leaks"]:
             st.warning(f"🧹 Redacted **{item['type']}** in the *{item['section']}* section before display.")
 
+    st.markdown("#### 4️⃣ AI self-check: did Gemini spot a manipulation attempt?")
+    ai_check = sec.get("ai_check")
+    if ai_check is None:
+        st.info("No AI self-check (the analysis did not run).")
+    elif ai_check["detected"]:
+        missed = " The local rules did not flag this, so the status was raised to Warning." \
+            if sec["input"]["status"] == "SAFE" else ""
+        st.warning(f"🤖 Gemini reported a prompt-injection attempt in the code.{missed}")
+        if ai_check["evidence"]:
+            st.code(ai_check["evidence"], language=None)
+    else:
+        st.success("✅ Gemini found no attempt to manipulate the AI reviewer (checked in the same single call).")
+
 
 def grade_for(score: int) -> tuple[str, str]:
     if score >= 85:
@@ -872,7 +931,7 @@ def render_promptshield_page():
                 'injection, jailbreaks and data leaks. Runs locally with no extra AI calls.</div>',
                 unsafe_allow_html=True)
 
-    counters, events = get_shield_stats().snapshot()
+    counters, events = get_shield_stats().snapshot(st.session_state.session_id)
     sec = st.session_state.security
 
     # ---- Security status of the latest analysis ----
@@ -933,7 +992,7 @@ def render_promptshield_page():
                 st.warning("Please enter some text to scan.")
             else:
                 report = scan_input(text)
-                get_shield_stats().record("Live scanner", "-", report)
+                get_shield_stats().record("Live scanner", "-", report, session_id=st.session_state.session_id)
                 st.session_state.live_report = report
                 st.rerun()  # refresh the counters above
         report = st.session_state.live_report
@@ -1004,12 +1063,13 @@ def render_promptshield_page():
 
     # ---- 4. Activity log ----
     with tabs[3]:
-        st.caption("🔒 Only metadata is logged (time, status, categories, counts). Submitted code is never stored.")
+        st.caption("🔒 Only metadata is logged (time, status, categories, counts). Submitted code is never stored. "
+                   "You only see **your own session's** activity; the counters above are server-wide totals.")
         if events:
             st.dataframe(events, hide_index=True, width="stretch")
         else:
-            st.info("No activity yet.")
-        if st.button("🔄 Reset dashboard counters"):
+            st.info("No activity in this session yet.")
+        if IS_ADMIN and st.button("🔄 Reset dashboard counters"):  # admin only (CODEGUARDIAN_ADMIN=1)
             get_shield_stats().reset()
             st.rerun()
 
@@ -1203,6 +1263,7 @@ if analyse_clicked or continue_requested:
         st.warning("⚠️ Please paste code, upload a file or load a sample first.")
     else:
         stats = get_shield_stats()
+        sid = st.session_state.session_id
         now = datetime.now().strftime("%H:%M:%S")
 
         # ---- PromptShield layer 1: input firewall (local, no AI call) ----
@@ -1211,14 +1272,14 @@ if analyse_clicked or continue_requested:
 
         if input_report["status"] == "THREAT" and not approvals.get("threat"):
             # Confirmed attack pattern: pause and let the user decide.
-            stats.record("CodeGuardian", language, input_report, blocked=True)
+            stats.record("CodeGuardian", language, input_report, blocked=True, session_id=sid)
             st.session_state.result = None
             st.session_state.security = {"status": "THREAT", "blocked": True, "block_reason": "threat",
                                          "input": input_report, "output": None, "secrets_masked": False,
                                          "language": language, "time": now}
         elif found_secrets and st.session_state.secret_guardrail and not approvals.get("secrets"):
             # ---- SECRET GUARDRAIL: a password/token was found -> STOP. Nothing is sent to Gemini. ----
-            stats.record("CodeGuardian", language, input_report, blocked=True, block_reason="secrets")
+            stats.record("CodeGuardian", language, input_report, blocked=True, block_reason="secrets", session_id=sid)
             st.session_state.result = None
             st.session_state.security = {"status": "THREAT", "blocked": True, "block_reason": "secrets",
                                          "input": input_report, "output": None, "secrets_masked": False,
@@ -1244,10 +1305,11 @@ if analyse_clicked or continue_requested:
                 is_sample = SAMPLES.get(language) == code
 
                 # ---- The ONE Gemini call (security notice travels inside the same prompt) ----
+                # Masked code may use the shared cache; unmasked code is never cached on the server.
+                analyse = cached_analysis if must_mask else guarded_analyze
                 try:
-                    raw_result = cached_analysis(masked_code, language,
-                                                 security_notice_for_prompt(input_report, masked),
-                                                 st.session_state.fast_mode, answers)
+                    raw_result = analyse(masked_code, language, security_notice_for_prompt(input_report, masked),
+                                         st.session_state.fast_mode, answers)
                     if is_sample:
                         save_demo_backup(code, language, raw_result)  # keep the latest good sample result
                 except AnalysisError:
@@ -1266,18 +1328,27 @@ if analyse_clicked or continue_requested:
                 st.session_state.analyzed_code = code
                 st.session_state.analyzed_language = language
                 st.session_state.security = {
-                    "status": overall_status(input_report, output_report), "blocked": False,
+                    "status": overall_status(input_report, output_report, clean_result), "blocked": False,
                     "input": input_report, "output": output_report, "secrets_masked": bool(masked),
+                    "ai_check": {"detected": bool(clean_result.get("injection_attempt_detected")),
+                                 "evidence": clean_result.get("injection_evidence", "")},
                     "language": language, "time": now,
                 }
-                stats.record("CodeGuardian", language, input_report, output_report, secrets_masked=len(masked))
+                stats.record("CodeGuardian", language, input_report, output_report, secrets_masked=len(masked),
+                             session_id=sid)
+            except RateLimitExceeded as limit:
+                # No Gemini call was made. Keep the previous result on screen.
+                limit_text = (f"{SESSION_LIMIT_PER_MIN} analyses per minute per session" if limit.scope == "session"
+                              else f"{GLOBAL_LIMIT_PER_MIN} analyses per minute for the whole server")
+                st.warning(f"⏳ Rate limit reached ({limit_text}). Please wait **{limit.retry_after} second(s)** "
+                           "and click Analyse again. No request was sent to Gemini.")
             except AnalysisError as error:
                 st.session_state.result = None
-                stats.record("CodeGuardian", language, input_report)
+                stats.record("CodeGuardian", language, input_report, session_id=sid)
                 st.error(f"❌ {error}")
             except Exception as error:  # last safety net: never show a scary traceback in a demo
                 st.session_state.result = None
-                stats.record("CodeGuardian", language, input_report)
+                stats.record("CodeGuardian", language, input_report, session_id=sid)
                 st.error(f"❌ Something unexpected went wrong: {type(error).__name__}. Please try again.")
             finally:
                 loader.empty()

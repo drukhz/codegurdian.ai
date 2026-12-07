@@ -450,6 +450,7 @@ FIELD_NAMES = {
     "corrected_code": "Corrected Code", "changes_made": "Corrected Code", "beginner_concepts": "Beginner Mode",
     "score_explanation": "Quality Score",
     "clarifying_questions": "Validation Questions", "assumptions": "Final Solution",
+    "injection_attempt_detected": "AI self-check", "injection_evidence": "AI self-check",
 }
 
 
@@ -480,11 +481,13 @@ def scan_output(result: dict, extra_secrets=()) -> tuple[dict, dict]:
     return clean, {"status": "REDACTED" if issues else "CLEAN", "exposures": exposures, "leaks": leaks}
 
 
-def overall_status(input_report: dict, output_report: dict | None) -> str:
-    """Security status of one analysis (input + output)."""
+def overall_status(input_report: dict, output_report: dict | None, result: dict | None = None) -> str:
+    """Security status of one analysis (input rules + output filter + the AI's own injection self-check).
+    If the AI spotted an injection attempt that the local rules missed, the status is at least WARNING."""
     if input_report["status"] == "THREAT":
         return "THREAT"
-    if input_report["status"] == "WARNING" or (output_report and output_report["status"] == "REDACTED"):
+    ai_flagged = bool(result and result.get("injection_attempt_detected"))
+    if input_report["status"] == "WARNING" or ai_flagged or (output_report and output_report["status"] == "REDACTED"):
         return "WARNING"
     return "SAFE"
 
@@ -503,10 +506,11 @@ class ShieldStats:
             "injection_warnings": 0, "jailbreak_attempts": 0, "exfiltration_attempts": 0,
             "input_secrets_masked": 0, "output_redactions": 0, "secret_blocks": 0,
         }
-        self.events = deque(maxlen=25)
+        self.events = deque(maxlen=500)  # shared by all sessions; each session only sees its own
 
     def record(self, source: str, language: str, input_report: dict, output_report: dict | None = None,
-               *, blocked: bool = False, secrets_masked: int = 0, block_reason: str = "threat"):
+               *, blocked: bool = False, secrets_masked: int = 0, block_reason: str = "threat",
+               session_id: str = ""):
         cats = set(input_report["categories"])
         out_count = 0
         if output_report:
@@ -526,6 +530,7 @@ class ShieldStats:
             if blocked and block_reason == "secrets":
                 c["input_secrets_masked"] += len(input_report["secrets"])  # count them as sensitive-data warnings
             self.events.appendleft({
+                "_session": session_id,  # anonymous random id, used only to filter the Activity Log
                 "Time": datetime.now().strftime("%H:%M:%S"),
                 "Source": source,
                 "Language": language,
@@ -537,9 +542,13 @@ class ShieldStats:
                 "Output redactions": out_count,
             })
 
-    def snapshot(self) -> tuple[dict, list]:
+    def snapshot(self, session_id: str | None = None) -> tuple[dict, list]:
+        """(global counters, events). With `session_id`, only that session's events are returned
+        (without the internal id column). Counters are global because they are counts only."""
         with self._lock:
-            return dict(self.counters), list(self.events)
+            events = [{k: v for k, v in e.items() if k != "_session"} for e in self.events
+                      if session_id is None or e["_session"] == session_id]
+            return dict(self.counters), events
 
 
 # --------------------------------------------------------------------------
