@@ -4,7 +4,7 @@ sandbox.py - Safe validation of submitted code and of the AI's corrected code.
 SQL    -> REALLY RUNS inside a locked, throwaway SQLite database that lives only in memory:
             * no files: ATTACH / VACUUM INTO / extensions are blocked, so nothing touches your disk
             * time limit: long-running queries are stopped automatically
-            * size limits: max statements and max rows shown
+            * size limits: max statements, max rows shown, max 5 MB per value (Python 3.11+)
           Each run starts from an empty database and is deleted afterwards.
 Python -> SYNTAX CHECK ONLY (ast.parse). The code is parsed, never executed.
 Others -> not available on this computer (no compilers installed), so AI review only.
@@ -55,6 +55,9 @@ def run_sql_sandbox(code: str) -> dict:
     Returns {"steps": [...], "errors": n, "elapsed": seconds, "note": str}"""
     con = sqlite3.connect(":memory:")
     con.set_authorizer(_authorizer)
+    if hasattr(con, "setlimit"):  # Python 3.11+
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 5_000_000)        # max size of one string/blob/row
+        con.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 1_000_000)    # max length of one SQL statement
     deadline = time.monotonic() + SQL_TIME_LIMIT_SECONDS
     con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10_000)  # 1 = abort
 
@@ -82,6 +85,8 @@ def run_sql_sandbox(code: str) -> dict:
                 message = f"Stopped: took longer than {SQL_TIME_LIMIT_SECONDS} seconds (possible endless query)."
             elif "not authorized" in message.lower():
                 message = "Blocked by the sandbox: this command could access files on your computer."
+            elif "too big" in message.lower():
+                message = "Blocked by the sandbox: result too large."
             step.update(ok=False, error=message)
         if not step["ok"]:
             errors += 1
