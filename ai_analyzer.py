@@ -18,16 +18,30 @@ Security notes:
   Streamlit secrets. It is never hard-coded.
 """
 
+import functools
 import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, ValidationError
+
+# google-genai uses httpx (older versions) or its fork httpx2 (newer versions) for HTTP.
+# We only catch their timeout/network errors; anything else is a real bug and must surface.
+_NETWORK_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, ConnectionError)
+_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError,)
+for _http_lib in ("httpx", "httpx2"):
+    try:
+        _mod = __import__(_http_lib)
+        _NETWORK_ERRORS += (_mod.TimeoutException, _mod.TransportError)
+        _TIMEOUT_ERRORS += (_mod.TimeoutException,)
+    except ImportError:
+        pass
 
 # --------------------------------------------------------------------------
 # Settings
@@ -39,6 +53,11 @@ DEFAULT_MODEL = "gemini-3.5-flash"
 DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite"  # used when "Fast mode" is switched on
 
 MAX_CODE_CHARS = 30_000  # keeps requests fast and inside token limits
+
+MAIN_TIMEOUT_SECONDS = 75     # the main model may think longer
+BACKUP_TIMEOUT_SECONDS = 60   # backups are lighter and faster
+TOTAL_BUDGET_SECONDS = 120    # never keep the user waiting longer than this across all attempts
+MIN_ATTEMPT_SECONDS = 10      # don't start a backup attempt with less time than this left
 
 SEVERITY_LEVELS = ["Critical", "High", "Medium", "Low"]
 
@@ -292,8 +311,18 @@ def build_prompt(code: str, language: str, security_notice: str = "", user_answe
 # --------------------------------------------------------------------------
 # 4. API key + client
 # --------------------------------------------------------------------------
+def _parse_env_value(value: str) -> str:
+    """'"quoted # kept"' -> 'quoted # kept'   |   'value  # comment' -> 'value'"""
+    value = value.strip()
+    if value[:1] in ('"', "'"):
+        end = value.find(value[0], 1)
+        return value[1:end] if end != -1 else value[1:]
+    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
+
+
+@functools.cache
 def _load_dotenv_file() -> None:
-    """Tiny .env reader (so we don't need an extra library).
+    """Tiny .env reader (so we don't need an extra library). Runs only once per process.
     Existing environment variables are never overwritten."""
     env_path = Path(__file__).parent / ".env"
     if not env_path.exists():
@@ -303,7 +332,7 @@ def _load_dotenv_file() -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        os.environ.setdefault(key.strip(), _parse_env_value(value))
 
 
 def _read_setting(name: str) -> str | None:
@@ -468,13 +497,18 @@ def analyze_code(code: str, language: str, security_notice: str = "", fast: bool
     # model instead of showing an error. A successful analysis is always one call.
     models = get_model_chain(fast)
     prompt = build_prompt(code, language, security_notice, user_answers)
-    response, model, busy_errors = None, models[0], []
+    response, model, busy_errors, not_found = None, models[0], [], []
+    deadline = time.monotonic() + TOTAL_BUDGET_SECONDS
 
     for attempt, model in enumerate(models):
-        # Main model: wait up to 75s. Backups are lighter and faster: 60s.
-        timeout_ms = 75_000 if attempt == 0 else 60_000
+        # Main model: wait up to 75s. Backups: 60s. All attempts together: at most 120s.
+        remaining = deadline - time.monotonic()
+        if attempt > 0 and remaining < MIN_ATTEMPT_SECONDS:
+            break  # not enough time left for a useful backup attempt
+        timeout_s = min(MAIN_TIMEOUT_SECONDS if attempt == 0 else BACKUP_TIMEOUT_SECONDS, remaining)
         try:
-            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms))
+            client = genai.Client(api_key=api_key,
+                                  http_options=types.HttpOptions(timeout=int(timeout_s * 1000)))
             response = client.models.generate_content(
                 model=model,
                 contents=prompt,
@@ -492,19 +526,25 @@ def analyze_code(code: str, language: str, security_notice: str = "", fast: bool
             message = str(getattr(e, "message", "") or e)
             if status in (400, 401, 403) and "key" in message.lower():
                 raise AnalysisError("Your Gemini API key was rejected. Check GEMINI_API_KEY in your .env file.") from e
-            if status == 429 or (status and status >= 500) or status == 404:
+            if status == 404:
+                not_found.append(model)  # wrong / retired model name -> try the next model
+                continue
+            if status == 429 or (status and status >= 500):
                 busy_errors.append(f"{model}: {status}")  # busy / unavailable -> try the backup model
                 continue
             raise AnalysisError(f"Gemini API error ({status}): {message[:300]}") from e
-        except Exception as e:  # timeouts and short network drops -> try again with the next model
-            name = type(e).__name__
-            if "timeout" in name.lower() or "timed out" in str(e).lower():
+        except _NETWORK_ERRORS as e:  # timeouts and short network drops -> try again with the next model
+            if isinstance(e, _TIMEOUT_ERRORS):
                 busy_errors.append(f"{model}: timeout")
             else:
-                busy_errors.append(f"{model}: connection problem ({name})")
+                busy_errors.append(f"{model}: connection problem ({type(e).__name__})")
             continue
 
     if response is None:
+        if not_found and not busy_errors:
+            raise AnalysisError(f"Gemini model '{models[0]}' was not found. "
+                                "Check GEMINI_MODEL / GEMINI_BACKUP_MODELS in .env.")
+        busy_errors += [f"{m}: 404" for m in not_found]
         if busy_errors and all("connection problem" in err for err in busy_errors):
             raise AnalysisError("Could not reach Gemini. Check your internet connection and try again.")
         raise AnalysisError(
