@@ -51,7 +51,9 @@ from prompt_shield import (
     security_notice_for_prompt,
 )
 from rate_limit import RateLimiter, RateLimitExceeded, acquire_both
+from samples import SAMPLES
 from sandbox import check_python_syntax, last_result_table, run_sql_sandbox
+from styles import CUSTOM_CSS
 
 NAV_CODEGUARDIAN = "🧠 CodeGuardian – Code Analysis"
 NAV_PROMPTSHIELD = "🛡️ PromptShield – AI Security"
@@ -95,400 +97,8 @@ SEVERITY_STYLE = {
 }
 
 # --------------------------------------------------------------------------
-# Sample programs (each contains intentional mistakes for the demo)
+# Custom styling (dark futuristic theme, see styles.py)
 # --------------------------------------------------------------------------
-SAMPLES = {
-    "Python": r'''import sqlite3
-
-DB_PASSWORD = "admin123"
-
-def get_user(username):
-    conn = sqlite3.connect("users.db")
-    cursor = conn.cursor()
-    query = f"SELECT * FROM users WHERE name = '{username}'"
-    cursor.execute(query)
-    return cursor.fetchone()
-
-def average(numbers):
-    total = 0
-    for i in range(1, len(numbers)):
-        total += numbers[i]
-    return total / len(numbers)
-
-def add_item(item, items=[]):
-    items.append(item)
-    return items
-
-scores = [90, 85, 77]
-print("Average:", average(scores))
-print("Empty average:", average([]))
-
-user = input("Enter username: ")
-print(get_user(user))
-''',
-
-    "C": r'''#include <stdio.h>
-#include <string.h>
-
-int sum_array(int arr[], int size) {
-    int total;
-    for (int i = 0; i <= size; i++) {
-        total += arr[i];
-    }
-    return total;
-}
-
-int main() {
-    char name[10];
-    char greeting[20];
-    int numbers[5] = {1, 2, 3, 4, 5};
-
-    printf("Enter your name: ");
-    gets(name);
-
-    strcpy(greeting, "Hello, ");
-    strcat(greeting, name);
-    printf(greeting);
-
-    printf("\nSum = %d\n", sum_array(numbers, 5));
-    return 0;
-}
-''',
-
-    "C++": r'''#include <iostream>
-#include <vector>
-#include <string>
-using namespace std;
-
-class Student {
-public:
-    string name;
-    int* marks;
-
-    Student(string n) {
-        name = n;
-        marks = new int[3];
-    }
-};
-
-double average(vector<int> values) {
-    int sum = 0;
-    for (int i = 0; i < values.size(); i++) {
-        sum += values[i];
-    }
-    return sum / values.size();
-}
-
-int main() {
-    vector<int> scores = {88, 92, 79};
-    cout << "Average: " << average(scores) << endl;
-    cout << "Fourth score: " << scores[3] << endl;
-
-    Student* s = new Student("Alice");
-    s->marks[3] = 95;
-    cout << s->name << " scored " << s->marks[3] << endl;
-    return 0;
-}
-''',
-
-    "Java": r'''import java.sql.*;
-import java.util.Scanner;
-
-public class LoginSystem {
-    private static final String DB_URL = "jdbc:mysql://localhost:3306/app";
-    private static final String DB_USER = "root";
-    private static final String DB_PASS = "password123";
-
-    public static boolean login(String username, String password) throws SQLException {
-        Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASS);
-        Statement stmt = conn.createStatement();
-        String sql = "SELECT * FROM users WHERE username = '" + username
-                   + "' AND password = '" + password + "'";
-        ResultSet rs = stmt.executeQuery(sql);
-        return rs.next();
-    }
-
-    public static void main(String[] args) throws Exception {
-        Scanner sc = new Scanner(System.in);
-        System.out.print("Username: ");
-        String user = sc.nextLine();
-        System.out.print("Password: ");
-        String pass = sc.nextLine();
-
-        String role = null;
-        if (user == "admin") {
-            role = "ADMIN";
-        }
-        System.out.println("Role length: " + role.length());
-
-        if (login(user, pass)) {
-            System.out.println("Welcome " + user);
-        }
-    }
-}
-''',
-
-    "JavaScript": r'''const API_KEY = "sk_live_51HxExampleSecretKey";
-
-function calculateTotal(items) {
-    var total = 0;
-    for (var i = 0; i <= items.length; i++) {
-        total += items[i].price * items[i].qty;
-    }
-    return total;
-}
-
-function showWelcome() {
-    const name = new URLSearchParams(window.location.search).get("name");
-    document.getElementById("welcome").innerHTML = "Hello " + name;
-}
-
-function runCalculator(expression) {
-    return eval(expression);
-}
-
-async function loadUser(id) {
-    const response = fetch("/api/users/" + id + "?key=" + API_KEY);
-    const data = await response.json();
-    if (data.age == "18") {
-        console.log("Just became an adult!");
-    }
-    return data;
-}
-
-for (var i = 0; i < 3; i++) {
-    setTimeout(function () {
-        console.log("Item " + i);
-    }, 100);
-}
-''',
-
-    "SQL": r"""CREATE TABLE users (
-    id INT,
-    username VARCHAR(50),
-    password VARCHAR(50),
-    email VARCHAR(100),
-    created_at DATE
-);
-
-INSERT INTO users VALUES (1, 'alice', 'alice123', 'alice@example.com', '2024-01-15');
-INSERT INTO users VALUES (2, 'bob', 'qwerty', 'bob@example.com');
-
-SELECT * FROM users WHERE email = NULL;
-
-UPDATE users SET password = 'reset123';
-
-SELECT username, COUNT(*) FROM orders;
-
-CREATE PROCEDURE FindUser(IN user_name VARCHAR(50))
-BEGIN
-    SET @sql = CONCAT('SELECT * FROM users WHERE username = ''', user_name, '''');
-    PREPARE stmt FROM @sql;
-    EXECUTE stmt;
-END;
-
-GRANT ALL PRIVILEGES ON *.* TO 'webapp'@'%';
-""",
-
-    "HTML": r'''<!DOCTYPE html>
-<html>
-<head>
-    <title>My Shop Login</title>
-    <script src="http://cdn.example.com/jquery.js"></script>
-</head>
-<body>
-    <h1>Welcome to My Shop</h1>
-    <img src="logo.png">
-
-    <form action="http://myshop.com/login" method="GET">
-        Username: <input type="text" name="user">
-        Password: <input type="text" name="pass">
-        <button onclick="login()">Login</button>
-    </form>
-
-    <a href="https://partner.example.com" target="_blank">Visit our partner</a>
-
-    <div id="output"><p>Loading...</div>
-
-    <script>
-        var msg = location.hash.substring(1);
-        document.getElementById("output").innerHTML = msg;
-    </script>
-</body>
-</html>
-''',
-
-    "CSS": r'''body {
-    font-family: Arial, sans-serif
-    background-color: #ffffff;
-    color: #fafafa;
-}
-
-.container {
-    width: 1200px;
-    margin: 0 auto;
-    padding: 20 px;
-}
-
-.button {
-    background: blue;
-    colour: white;
-    border-radius: 5px;
-    transition: all 0.3s;
-}
-
-.button:hover {
-    width: 210px;
-    background: darkblue !important;
-}
-
-#header #nav ul li a span {
-    font-size: 14px;
-    font-size: 16px;
-}
-''',
-}
-
-# --------------------------------------------------------------------------
-# Custom styling (dark futuristic theme)
-# --------------------------------------------------------------------------
-CUSTOM_CSS = """
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
-:root {
-  --cg-bg: #0b1020; --cg-card: #121a33; --cg-card2: #161f3d;
-  --cg-border: rgba(139, 92, 246, 0.28); --cg-purple: #8b5cf6; --cg-blue: #3b82f6;
-  --cg-cyan: #22d3ee; --cg-text: #e2e8f0; --cg-muted: #94a3b8;
-}
-html, body, [data-testid="stAppViewContainer"] { font-family: 'Inter', sans-serif; }
-[data-testid="stAppViewContainer"] {
-  background:
-    radial-gradient(1100px 550px at 5% -10%, rgba(139, 92, 246, 0.20), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(59, 130, 246, 0.16), transparent 60%),
-    var(--cg-bg);
-}
-[data-testid="stHeader"] { background: transparent; }
-[data-testid="stSidebar"] { background: #0d1430; border-right: 1px solid var(--cg-border); }
-.block-container { padding-top: 2rem; max-width: 1350px; }
-
-/* ---------- Hero ---------- */
-.cg-hero { text-align: center; padding: 1.6rem 1rem 1.2rem; margin-bottom: 1.2rem; }
-.cg-badge { display: inline-block; padding: 4px 14px; border-radius: 999px; font-size: .78rem;
-  font-weight: 600; letter-spacing: .08em; color: #c4b5fd; border: 1px solid var(--cg-border);
-  background: rgba(139, 92, 246, .10); margin-bottom: .9rem; }
-.cg-title { font-size: clamp(2.2rem, 5vw, 3.6rem); font-weight: 800; letter-spacing: .06em; margin: 0;
-  line-height: 1.1; background: linear-gradient(90deg, #a78bfa 0%, #60a5fa 50%, #22d3ee 100%);
-  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
-.cg-tagline { font-size: 1.25rem; font-weight: 600; color: var(--cg-text); margin-top: .6rem; }
-.cg-tagline span { color: #a78bfa; }
-.cg-subtitle { color: var(--cg-muted); font-size: 1rem; margin-top: .35rem; }
-
-/* ---------- Cards ---------- */
-.cg-card { background: linear-gradient(180deg, var(--cg-card2), var(--cg-card));
-  border: 1px solid var(--cg-border); border-radius: 18px; padding: 1.1rem 1.2rem;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .35); margin-bottom: .8rem; }
-.cg-card h4 { margin: 0 0 .5rem 0; color: var(--cg-text); font-size: 1rem; }
-.cg-card p, .cg-card li { color: var(--cg-muted); font-size: .9rem; margin: .2rem 0; }
-.cg-feature { display: flex; gap: .6rem; align-items: flex-start; padding: .35rem 0; }
-.cg-feature b { color: var(--cg-text); font-size: .9rem; }
-.cg-feature small { color: var(--cg-muted); display: block; font-size: .8rem; }
-
-/* ---------- Stat cards ---------- */
-.cg-stat { background: linear-gradient(180deg, var(--cg-card2), var(--cg-card)); border-radius: 16px;
-  border: 1px solid var(--cg-border); padding: 1rem 1.1rem; box-shadow: 0 8px 24px rgba(0,0,0,.3); }
-.cg-stat .label { color: var(--cg-muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; }
-.cg-stat .value { font-size: 2rem; font-weight: 800; margin-top: .2rem;
-  background: linear-gradient(90deg, #a78bfa, #60a5fa); -webkit-background-clip: text;
-  background-clip: text; -webkit-text-fill-color: transparent; }
-
-/* ---------- Buttons ---------- */
-.stButton > button, .stDownloadButton > button {
-  border-radius: 12px; border: 1px solid var(--cg-border); background: var(--cg-card2);
-  color: var(--cg-text); font-weight: 600; transition: all .2s ease; }
-.stButton > button:hover, .stDownloadButton > button:hover {
-  border-color: var(--cg-purple); box-shadow: 0 0 22px rgba(139, 92, 246, .35);
-  transform: translateY(-1px); color: #fff; }
-.stButton > button[kind="primary"], [data-testid="stBaseButton-primary"] {
-  background: linear-gradient(90deg, #7c3aed, #2563eb) !important; border: none !important; color: #fff !important; }
-
-/* ---------- Inputs ---------- */
-.stTextArea textarea { font-family: 'JetBrains Mono', Consolas, monospace !important;
-  font-size: 13.5px !important; background: #0a0f1f !important; border-radius: 14px !important;
-  line-height: 1.55 !important; }
-[data-testid="stFileUploader"] section { background: rgba(18, 26, 51, .6); border-radius: 14px;
-  border: 1px dashed var(--cg-border); }
-
-/* ---------- Tabs ---------- */
-.stTabs [data-baseweb="tab-list"] { gap: 6px; background: rgba(18, 26, 51, .75); padding: 6px;
-  border-radius: 14px; border: 1px solid var(--cg-border); flex-wrap: wrap; }
-.stTabs [data-baseweb="tab"] { border-radius: 10px; padding: 8px 14px; height: auto; }
-.stTabs [aria-selected="true"] { background: linear-gradient(90deg, rgba(124,58,237,.45), rgba(37,99,235,.45)); }
-.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display: none; }
-
-/* ---------- Expanders ---------- */
-[data-testid="stExpander"] details { border: 1px solid var(--cg-border); border-radius: 14px;
-  background: rgba(18, 26, 51, .65); }
-
-/* ---------- Severity pills ---------- */
-.cg-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .75rem;
-  font-weight: 700; margin-right: 6px; border: 1px solid; }
-
-/* ---------- Highlighted code (Pygments) ---------- */
-.cg-code { background: #0a0f1f; border: 1px solid var(--cg-border); border-radius: 14px;
-  padding: .8rem 1rem; overflow-x: auto; max-height: 460px; overflow-y: auto; }
-.cg-code pre { margin: 0; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13px;
-  line-height: 1.55; background: transparent !important; }
-
-/* ---------- Score ring ---------- */
-.cg-ring { width: 190px; height: 190px; border-radius: 50%; margin: .5rem auto; display: grid;
-  place-items: center; box-shadow: 0 0 40px rgba(139, 92, 246, .35); }
-.cg-ring-inner { width: 150px; height: 150px; border-radius: 50%; background: var(--cg-bg);
-  display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.cg-ring-inner .num { font-size: 3rem; font-weight: 800; color: #fff; line-height: 1; }
-.cg-ring-inner .out { color: var(--cg-muted); font-size: .85rem; }
-.cg-grade { text-align: center; font-weight: 700; font-size: 1.1rem; margin-top: .4rem; }
-
-/* ---------- Loader ---------- */
-.cg-loader { display: flex; flex-direction: column; align-items: center; gap: 1rem; padding: 2.2rem;
-  border: 1px solid var(--cg-border); border-radius: 18px; background: rgba(18, 26, 51, .7); }
-.cg-spinner { width: 64px; height: 64px; border-radius: 50%;
-  background: conic-gradient(from 0deg, #8b5cf6, #3b82f6, #22d3ee, transparent 75%);
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 0);
-  mask: radial-gradient(farthest-side, transparent calc(100% - 7px), #000 0);
-  animation: cg-spin 1s linear infinite; }
-@keyframes cg-spin { to { transform: rotate(360deg); } }
-.cg-loader .t { color: var(--cg-text); font-weight: 600; }
-.cg-loader .s { color: var(--cg-muted); font-size: .85rem; }
-
-.cg-footer { text-align: center; color: var(--cg-muted); font-size: .8rem; padding: 2rem 0 1rem; }
-.cg-section-title { font-size: 1.35rem; font-weight: 700; margin: 1.4rem 0 .8rem; color: var(--cg-text); }
-
-/* ---------- Main navigation (two modules) ---------- */
-.st-key-mainnav [role="radiogroup"] { justify-content: center; gap: 10px; flex-wrap: wrap; }
-.st-key-mainnav label[data-baseweb="radio"] { padding: 10px 22px; border-radius: 14px; margin: 0;
-  border: 1px solid var(--cg-border); background: var(--cg-card2); transition: all .2s ease; }
-.st-key-mainnav label[data-baseweb="radio"] > div:first-of-type { display: none; }
-.st-key-mainnav label[data-baseweb="radio"]:hover { border-color: var(--cg-purple); }
-.st-key-mainnav label[data-baseweb="radio"]:has(input:checked) {
-  background: linear-gradient(90deg, rgba(124,58,237,.55), rgba(37,99,235,.55));
-  border-color: transparent; box-shadow: 0 0 24px rgba(139, 92, 246, .35); }
-.st-key-mainnav label[data-baseweb="radio"] p { font-weight: 700; font-size: 1rem; }
-
-/* ---------- PromptShield ---------- */
-.ps-banner { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.2rem; border-radius: 16px;
-  border: 1px solid; margin: .4rem 0 1rem; }
-.ps-dot { width: 14px; height: 14px; border-radius: 50%; flex: 0 0 14px; animation: ps-pulse 1.8s ease-in-out infinite; }
-@keyframes ps-pulse { 50% { opacity: .45; } }
-.ps-title { font-weight: 800; font-size: 1.1rem; color: #fff; }
-.ps-detail { color: var(--cg-muted); font-size: .9rem; margin-top: .15rem; }
-.ps-chip { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: .8rem; font-weight: 700;
-  border: 1px solid; }
-.ps-title-big { font-size: clamp(1.8rem, 4vw, 2.6rem); font-weight: 800; letter-spacing: .06em; margin: 0;
-  background: linear-gradient(90deg, #22d3ee, #60a5fa, #a78bfa); -webkit-background-clip: text;
-  background-clip: text; -webkit-text-fill-color: transparent; text-align: center; }
-.ps-sub { text-align: center; color: var(--cg-muted); margin: .3rem 0 1rem; }
-</style>
-"""
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
@@ -514,6 +124,7 @@ DEFAULTS = {
     "answers_code": "",
     "last_approvals": {},     # approvals used by the last analysis (re-used by "Re-analyse with my answers")
     "answers_error": "",
+    "reanalyse_target": None, # (code, language) of the analysis whose questions were answered
     "live_scan_text": "",
     "live_report": None,
     "bench": None,
@@ -676,8 +287,11 @@ def reanalyse_with_answers():
         st.session_state.answers_error = ("🛡️ PromptShield blocked your answers: they look like an attempt to "
                                           "override the AI's instructions.")
         return
+    # Re-analyse the code that was ANALYSED (the questions are about it), not whatever is in the editor now
+    code, language = st.session_state.analyzed_code, st.session_state.analyzed_language
     st.session_state.user_answers = text
-    st.session_state.answers_code = st.session_state.code_input
+    st.session_state.answers_code = code
+    st.session_state.reanalyse_target = (code, language)
     st.session_state.approvals = dict(st.session_state.last_approvals)  # don't ask to approve again
     st.session_state.force_analyse = True
 
@@ -1248,9 +862,19 @@ with right:
 continue_requested = st.session_state.force_analyse  # user approved continuing after a block
 st.session_state.force_analyse = False
 
+reanalyse_target = st.session_state.reanalyse_target if continue_requested else None
+st.session_state.reanalyse_target = None
+
+if analyse_clicked:
+    # A fresh analysis: answers typed for the previous analysis' questions must not pre-fill new ones
+    for key in [k for k in st.session_state if str(k).startswith("answer_")]:
+        del st.session_state[key]
+
 if analyse_clicked or continue_requested:
     code = st.session_state.code_input
     language = st.session_state.language
+    if reanalyse_target and not analyse_clicked:
+        code, language = reanalyse_target  # "Re-analyse with my answers" uses the analysed code
     # A fresh click on Analyse always re-checks everything. Approvals only apply to the same code.
     approvals = st.session_state.approvals
     if analyse_clicked or approvals.get("code") != code:
