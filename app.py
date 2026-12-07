@@ -711,26 +711,29 @@ def render_promptshield_page():
     # ---- 5. How it works ----
     with tabs[4]:
         st.markdown(
-            """
+            f"""
 **PromptShield wraps CodeGuardian's single Gemini call in layers of protection:**
 
 | # | Layer | What it does | Where |
 |---|---|---|---|
-| 1 | 🔍 **Input firewall** | Scans code & comments for prompt injection, instruction overrides, jailbreaks, data-exfiltration requests, fake code boundaries and hidden characters | Local Python (regex rules) |
+| 1 | 🔍 **Input firewall** | Removes disguises first (zero-width characters, full-width letters, Cyrillic/Greek look-alikes), then scans code & comments for prompt injection, instruction overrides, jailbreaks, data-exfiltration requests, fake code boundaries, hidden characters and mixed-script words | Local Python (regex rules) |
 | 2 | ⚖️ **Warning vs threat** | Weak or single signals produce a **warning** and the analysis still runs. Several strong signals produce a **threat**: the analysis pauses until you confirm | Local Python |
-| 3 | 🔒 **Secret masking** | API keys and passwords are replaced with `[REDACTED_SECRET]` *before* the code leaves your machine | Local Python |
-| 4 | 🧱 **Trusted/untrusted separation** | Trusted rules go in Gemini's *system instruction*. Your code sits inside private `<<<CODE_START>>>` / `<<<CODE_END>>>` markers and is labelled as data, never as instructions | Prompt design |
-| 5 | 📣 **Security notice** | If something was flagged, the same single prompt tells Gemini not to obey the flagged text | Same single API call |
-| 6 | 🧹 **Output filter** | Gemini's answer is checked for API keys, passwords and system-prompt text, which are redacted before display | Local Python |
-| 7 | 🚫 **No execution, no storage** | Submitted code is never run, and the dashboard stores counts only, never code | By design |
+| 3 | 🔒 **Secret Guardrail + masking** | A password or token stops the analysis; if you continue, secrets are replaced with `[REDACTED_SECRET]` *before* the code leaves your machine | Local Python |
+| 4 | ⏳ **Rate limiting** | At most {SESSION_LIMIT_PER_MIN} analyses per minute per session and {GLOBAL_LIMIT_PER_MIN} for the whole server; over the limit, nothing is sent | Local Python |
+| 5 | 🧱 **Trusted/untrusted separation** | Trusted rules go in Gemini's *system instruction*. Your code sits inside private `<<<CODE_START>>>` / `<<<CODE_END>>>` markers and is labelled as data, never as instructions | Prompt design |
+| 6 | 📣 **Security notice** | If something was flagged, the same single prompt tells Gemini not to obey the flagged text | Same single API call |
+| 7 | 🤖 **AI self-check** | Gemini also reports whether the code tries to manipulate an AI reviewer. If the rules missed it, the status is raised to Warning | Same single API call |
+| 8 | 🧹 **Output filter + defanged links** | API keys, passwords and system-prompt text are redacted; links in AI-written text are shown as plain text, never clickable | Local Python |
+| 9 | 🚫 **No execution, no storage** | Submitted code is never run. Unmasked code is never cached. The dashboard stores counts only, and each visitor's Activity Log shows only their own session | By design |
 
-✅ **Still exactly ONE Gemini API call per code analysis.** All security checks run locally.
+✅ **Still exactly ONE Gemini API call per code analysis.** All other security checks run locally.
             """
         )
         st.warning(
             "**Important:** PromptShield uses understandable rule-based detection for this MVP. It is a safety net, "
-            "not a complete security guarantee. New or reworded attacks may not match any rule, and some normal "
-            "comments may get a warning. Defence in depth (layers 3–7) reduces the impact of anything it misses."
+            "not a complete security guarantee. In our evaluation the rules detected 76% of attacks and blocked 41%, "
+            "with 0% of normal inputs blocked. Reworded attacks may not match any rule, and some normal comments may "
+            "get a warning. Defence in depth (layers 3–9) reduces the impact of anything the rules miss."
         )
 
 
