@@ -24,11 +24,10 @@ import os
 import re
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
 from google import genai
-from google.genai import types
 from google.genai import errors as genai_errors
-
+from google.genai import types
+from pydantic import BaseModel, ValidationError
 
 # --------------------------------------------------------------------------
 # Settings

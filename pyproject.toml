@@ -1,0 +1,19 @@
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+extend-exclude = ["venv", ".venv"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, bugbear, pyupgrade, simplify, isort, pylint, bandit (security)
+select = ["E", "F", "W", "B", "UP", "SIM", "I", "PL", "S"]
+ignore = [
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915",  # long UI/analysis functions are intentional and readable
+    "PLR2004",                                   # magic numbers: HTTP status codes and limits are clearer inline
+    "E501",                                      # long strings in UI text; line-length is still the formatter target
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "PLC0415", "PLR2004"]  # asserts and fake secrets in tests
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
